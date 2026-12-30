@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "csv2littler"
+version = "0.1.0"
+description = "Convert surface-observation CSV files to little_R for WRF Data Assimilation (WRFDA OBSPROC)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE*"]
+authors = [{name = "Arnob Kumar Sen"}]
+requires-python = ">=3.9"
+keywords = ["WRF", "WRFDA", "little_r", "OBSPROC", "data assimilation", "meteorology"]
+
+[project.urls]
+Homepage = "https://github.com/ArnobSen85/csv2littler"
+Issues = "https://github.com/ArnobSen85/csv2littler/issues"
+
+[project.scripts]
+csv2littler = "csv2littler.cli:main"
+
+[tool.setuptools]
+packages = ["csv2littler"]
