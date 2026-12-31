@@ -65,6 +65,9 @@ step fails, `wrfinput_d01` and `wrfbdy_d01` stay as they were. If all succeed, t
 are replaced, and the originals are kept with `.before_da` at the end of the name.
 Running it twice starts again from the originals, so nothing is assimilated twice.
 
+This script is new. It has been tested with WRFDA 4.7.1 on one processor, but not yet in
+a full forecast. The Midhili case below was run step by step, without it.
+
 It uses WRFDA's generic background errors (`cv_options=3`). For your own background
 errors, run OBSPROC and WRFDA yourself. `bash assimilate.sh --help` lists the options.
 
