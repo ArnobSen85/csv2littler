@@ -1,8 +1,8 @@
 """Read an observation CSV, check it, and build little_R reports.
 
-Standard library only, so the same code can run from Python, a command line or
-in the browser. Anything that cannot be worked out safely (wind unit, day/month
-order) raises ConversionError instead of being guessed.
+Units come from the CSV header, as in "Wind Speed (kt)". Anything that cannot be
+worked out safely (wind unit, day/month order) raises ConversionError instead of
+being guessed. Standard library only.
 """
 from __future__ import annotations
 
@@ -31,9 +31,6 @@ class ConversionError(ValueError):
 
 @dataclass
 class Options:
-    wind_unit: Optional[str] = None         # 'm/s', 'kt', 'km/h', 'mph'
-    temperature_unit: Optional[str] = None  # 'C', 'K', 'F'
-    pressure_unit: Optional[str] = None     # 'hPa', 'Pa', 'kPa', 'inHg'
     date_order: Optional[str] = None        # 'DMY', 'MDY', 'YMD'
     utc_offset: Optional[float] = None      # hours ahead of UTC, 6 for Bangladesh
     platform: str = "FM-12 SYNOP"
@@ -49,10 +46,13 @@ class Result:
     notes: list         # what was assumed
     warnings: list      # what needs a look
     skipped: list       # (CSV line, reason)
+    remarks: list       # one list of short remarks per report
+    measured: list      # one set per report: the fields the CSV held, not derived ones
+    missing: dict       # field -> number of reports without it
 
 
 ALIASES = {
-    "station_id": "stationid stnid stid wmoid wmo stationnumber stationno stationcode station id icao",
+    "station_id": "stationid stnid stnno stnnumber stno staid idno stid wmoid wmo stationnumber stationno stationcode station id icao",
     "name": "stationname stnname name site location",
     "lat": "lat latitude",
     "lon": "lon long longitude lng",
@@ -78,10 +78,10 @@ UNIT_WORDS = {
     "f": "F", "degf": "F", "fahrenheit": "F",
     "hpa": "hPa", "mb": "hPa", "mbar": "hPa", "millibar": "hPa", "pa": "Pa", "kpa": "kPa", "inhg": "inHg",
     "m": "m", "ft": "ft", "feet": "ft", "mm": "mm", "in": "in", "inch": "in", "inches": "in",
-    "deg": "deg", "degree": "deg", "degrees": "deg", "percent": "%", "utc": "UTC", "gmt": "UTC", "z": "UTC",
+    "deg": "deg", "degree": "deg", "degrees": "deg", "percent": "%", "pct": "%", "utc": "UTC", "gmt": "UTC", "z": "UTC",
 }
 UNITS_FOR = {
-    "wind_speed": {"m/s": 1.0, "kt": 1852 / 3600, "km/h": 1 / 3.6, "mph": 0.44704},
+    "wind_speed": {"m/s": 1.0, "km/h": 1 / 3.6, "mph": 0.44704, "kt": 1852 / 3600},
     "pressure": {"hPa": 100.0, "Pa": 1.0, "kPa": 1000.0, "inHg": 3386.389},
     "elevation": {"m": 1.0, "ft": 0.3048},
     "precip": {"mm": 1.0, "in": 25.4},
@@ -138,7 +138,11 @@ def _key(text):
 
 
 def _split_header(h):
-    """'Wind Speed (knots)' -> ('windspeed', 'kt')"""
+    """'Wind Speed (knots)' -> ('windspeed', 'kt'); 'Time (UTC+6)' -> ('time', 6.0)"""
+    z = re.match(r"^(.*?)[\s_]*[\(\[]\s*(?:UTC|GMT)\s*([+-]\d{1,2})(?::?(\d{2}))?\s*[\)\]]\s*$", h, re.I)
+    if z and z.group(1).strip():
+        hours = int(z[2])
+        return _key(z[1]), hours + (-1 if z[2][0] == "-" else 1) * int(z[3] or 0) / 60
     m = re.match(r"^(.*?)[\s_]*[\(\[](.*?)[\)\]]\s*$", h)
     if m and m.group(1).strip():
         return _key(m.group(1)), "%" if m.group(2).strip() == "%" else UNIT_WORDS.get(_key(m.group(2)))
@@ -240,7 +244,7 @@ def _date_order(values, option):
         if all(a == b for a, b in pairs):
             return "DMY"
         example = next(v for v in values if _DM.match(v))
-        raise ConversionError(f"The date {example!r} could be day/month or month/day. Set date_order to 'DMY' or 'MDY'.", need="date_order")
+        raise ConversionError(f"The date {example!r} could be day/month or month/day. Use --date-order DMY or --date-order MDY.", need="date_order")
     return "DMY" if day_first else "MDY"
 
 
@@ -328,6 +332,13 @@ def convert_csv(data, options: Optional[Options] = None, stations=None) -> Resul
     if not measured:
         raise ConversionError(f"No weather columns recognised. Columns: {', '.join(header)}.")
 
+    if "station_id" not in col:
+        warnings.append("No station id column was recognised, so the "
+                        + ("station names are used instead." if "name" in col else "stations are numbered OBS00001, OBS00002, ..."))
+    unused = [h for i, h in enumerate(header) if h and i not in col.values() and h not in ("domain", "remarks")]
+    if unused:
+        notes.append(f"Columns not used: {', '.join(unused)}.")
+
     # --- numbers
     raw = {}
     for k in ("lat", "lon", *LIMITS):
@@ -339,34 +350,29 @@ def convert_csv(data, options: Optional[Options] = None, stations=None) -> Resul
                                 f"as missing, for example {bad[0]!r}.")
             raw[k] = [None if v == "bad" else v for v in raw[k]]
 
-    def pick_unit(kind, option, fields, allowed, guess):
+    def pick_unit(label, fields, allowed, guess):
         values = [v for f in fields for v in raw.get(f, []) if v is not None]
         if not values:
             return None
-        if option:
-            if option not in allowed:
-                raise ConversionError(f"{kind} unit must be one of: {', '.join(allowed)}.")
-            return option
+        heads = [header[col[f]] for f in fields if f in raw]
         stated = {unit[f] for f in fields if f in raw and unit.get(f) in allowed}
         if len(stated) == 1:
             return stated.pop()
         guessed = guess(values)
         if guessed is None:
-            raise ConversionError(f"The {kind} unit is not stated in the file. "
-                                  f"Set it to one of: {', '.join(allowed)}.",
-                                  need={"wind speed": "wind_unit", "temperature": "temperature_unit"}.get(kind, "pressure_unit"))
-        notes.append(f"{kind.capitalize()} unit not stated; read as {guessed} from the size of the values.")
+            raise ConversionError(f"The {label} column {heads[0]!r} does not say its unit. Add it to the header "
+                                  f"in the CSV, for example '{heads[0]} ({allowed[-1]})'. "
+                                  f"Units it knows: {', '.join(allowed)}.")
+        notes.append(f"{label.capitalize()} unit is not in the header; read as {guessed} from the size of the values.")
         return guessed
 
-    t_unit = pick_unit("temperature", opt.temperature_unit, ("temperature", "dewpoint"), ("C", "K", "F"), _guess_temperature)
-    w_unit = pick_unit("wind speed", opt.wind_unit, ("wind_speed",), tuple(UNITS_FOR["wind_speed"]), lambda v: None)
-    p_unit = {}
-    for f in ("psfc", "slp"):
-        p_unit[f] = pick_unit(f"{LABEL[f]}", opt.pressure_unit, (f,), tuple(UNITS_FOR["pressure"]), _guess_pressure)
+    t_unit = {f: pick_unit(LABEL[f], (f,), ("C", "K", "F"), _guess_temperature) for f in ("temperature", "dewpoint")}
+    w_unit = pick_unit(LABEL["wind_speed"], ("wind_speed",), tuple(UNITS_FOR["wind_speed"]), lambda v: None)
+    p_unit = {f: pick_unit(LABEL[f], (f,), tuple(UNITS_FOR["pressure"]), _guess_pressure) for f in ("psfc", "slp")}
 
     def convert(k, v):
         if k in ("temperature", "dewpoint"):
-            return _to_kelvin(v, t_unit)
+            return _to_kelvin(v, t_unit[k])
         if k in ("psfc", "slp"):
             return v * UNITS_FOR["pressure"][p_unit[k]]
         if k == "wind_speed":
@@ -396,14 +402,24 @@ def convert_csv(data, options: Optional[Options] = None, stations=None) -> Resul
     order = _date_order(times, opt.date_order)
     if any(map(_DM.match, times)):
         notes.append(f"Dates read as {'day/month/year' if order == 'DMY' else 'month/day/year'}.")
-    states_utc = "datetime" in col and unit.get("datetime") == "UTC"
+    stated_zone = unit.get("datetime") or unit.get("clock")
+    states_utc = stated_zone == "UTC"
+    offset = opt.utc_offset
+    if isinstance(stated_zone, float):
+        if offset is not None and offset != stated_zone:
+            raise ConversionError(f"The time header says UTC{stated_zone:+g} but --utc-offset is {offset:+g}.")
+        offset = stated_zone
     zoned = False
 
-    out_of_range, reports, seen = {}, [], {}
+    out_of_range, reports, seen, places = {}, [], {}, {}
+    remarks, measured, domain = [], [], header.index("domain") if "domain" in header else None
     for n, (line, r) in enumerate(rows):
-        sid = _clean_id(cell(r, "station_id"))
+        sid = _clean_id(cell(r, "station_id")) or cell(r, "name")
         extra = lookup.get(sid, {})
-        val = {}
+        val, mine = {}, []
+        if domain is not None and r[domain].lower() == "outside":
+            skipped.append((line, f"{sid or 'station'}: outside every domain"))
+            continue
         for k in ("lat", "lon"):
             val[k] = raw[k][n] if k in raw else None
             if val[k] is None:
@@ -412,7 +428,8 @@ def convert_csv(data, options: Optional[Options] = None, stations=None) -> Resul
             skipped.append((line, f"{sid or 'station'}: no latitude/longitude"))
             continue
         if not -90 <= val["lat"] <= 90 or not -180 <= val["lon"] <= 360:
-            skipped.append((line, f"{sid or 'station'}: position {val['lat']}, {val['lon']} is not on the globe"))
+            skipped.append((line, f"{sid or 'station'}: position {val['lat']}, {val['lon']} is not on the globe"
+                            + ("; latitude and longitude look swapped" if abs(val["lon"]) <= 90 < abs(val["lat"]) <= 180 else "")))
             continue
         if val["lon"] > 180:
             val["lon"] -= 360
@@ -425,8 +442,8 @@ def convert_csv(data, options: Optional[Options] = None, stations=None) -> Resul
             continue
         when, has_zone = parsed
         zoned = zoned or has_zone
-        if not has_zone and opt.utc_offset:
-            when -= timedelta(hours=opt.utc_offset)
+        if not has_zone and offset:
+            when -= timedelta(hours=offset)
 
         for k, (low, high) in LIMITS.items():
             v = raw[k][n] if k in raw else None
@@ -434,6 +451,7 @@ def convert_csv(data, options: Optional[Options] = None, stations=None) -> Resul
                 v = convert(k, v)
                 if not low <= v <= high:
                     out_of_range.setdefault(k, []).append(sid or f"line {line}")
+                    mine.append(f"{LABEL[k]} {r[col[k]]} is impossible, removed")
                     v = None
             val[k] = v
         if val["elevation"] is None:
@@ -443,9 +461,12 @@ def convert_csv(data, options: Optional[Options] = None, stations=None) -> Resul
         if t is not None and td is not None and td > t:
             if td - t > 0.1:
                 warnings.append(f"{sid}: dew point is above temperature; dew point treated as missing.")
+                mine.append(f"dew point {r[col['dewpoint']]} is above temperature, removed")
                 td = None
             else:
                 td = t
+        val["dewpoint"] = td
+        had = {k for k, v in val.items() if v is not None}
         if val["rh"] is None and t is not None and td is not None:
             val["rh"] = min(100.0, 100 * _vapour(td) / _vapour(t))
         elif td is None and t is not None and val["rh"] is not None:
@@ -465,12 +486,32 @@ def convert_csv(data, options: Optional[Options] = None, stations=None) -> Resul
                 warnings.append(f"{sid}: station pressure {val['psfc'] / 100:.1f} hPa at {val['elevation']:g} m implies "
                                 f"{expected / 100:.1f} hPa at sea level, but the file says {val['slp'] / 100:.1f}. "
                                 "Check the pressure or the elevation.")
-        if (sid, when) in seen and sid:
-            warnings.append(f"{sid}: more than one report for {when:%Y-%m-%d %H:%M} (lines {seen[sid, when]} and {line}).")
-        seen.setdefault((sid, when), line)
+                mine.append(f"CHECK: pressure and elevation disagree by {abs(gap):.0f} hPa")
+        if val["elevation"] is None:
+            mine.append("CHECK: no elevation")
+        if val["wind_speed"] and val["wind_dir"] is None:
+            mine.append("wind has no direction, so WRFDA cannot use it")
+        if sid:
+            here = tuple(None if val[k] is None else round(val[k], 4) for k in ("lat", "lon", "elevation"))
+            first_line, first = places.setdefault(sid, (line, here))
+            if first != here:
+                warnings.append(f"{sid}: position or elevation differs between lines {first_line} and {line}.")
+                mine.append("CHECK: position or elevation differs from an earlier row")
+            values = {k: v for k, v in val.items() if k in had}
+            if (sid, when) in seen:
+                old_line, old = seen[sid, when]
+                if old == values:
+                    skipped.append((line, f"{sid}: exact copy of line {old_line}"))
+                    continue
+                warnings.append(f"{sid}: two different reports for {when:%Y-%m-%d %H:%M} (lines {old_line} and {line}).")
+                mine.append(f"CHECK: a different report for this time is on line {old_line}")
+            else:
+                seen[sid, when] = (line, values)
         if not 1900 <= when.year < 2100:
             skipped.append((line, f"{sid or 'station'}: year {when.year} is outside what OBSPROC accepts"))
             continue
+        remarks.append(mine)
+        measured.append(had)
         name = cell(r, "name") or extra.get("name", "")
         reports.append(Report(station_id=sid or name or f"OBS{len(reports) + 1:05d}", name=name or sid,
                               time=when, platform=opt.platform, source=opt.source, seq=len(reports) + 1,
@@ -481,17 +522,18 @@ def convert_csv(data, options: Optional[Options] = None, stations=None) -> Resul
                         f"as missing ({', '.join(ids[:5])}{', ...' if len(ids) > 5 else ''}).")
     no_elev = [r.station_id for r in reports if r.elevation is None]
     if no_elev:
-        warnings.append(f"{len(no_elev)} report(s) have no elevation ({', '.join(no_elev[:5])}).")
+        warnings.append(f"{len(no_elev)} report(s) have no elevation ({', '.join(no_elev[:5])}). Add it if you can.")
     if opt.platform.startswith(("FM-15", "FM-16")) and any(r.psfc is not None for r in reports):
         warnings.append("OBSPROC drops the station pressure of METAR and SPECI reports; use FM-12 SYNOP to keep it.")
     if not zoned and not states_utc:
-        notes.append("No time zone stated; times read as UTC." if not opt.utc_offset
-                     else f"Times converted from UTC{opt.utc_offset:+g} to UTC.")
+        notes.append("No time zone stated; times read as UTC." if not offset
+                     else f"Times converted from UTC{offset:+g} to UTC.")
     if not reports:
         raise ConversionError("No row could be converted. First problem, line %d: %s." % skipped[0])
     return Result(text="".join(map(format_report, reports)), reports=reports,
                   columns={k: header[i] for k, i in col.items()},
-                  notes=notes, warnings=warnings, skipped=skipped)
+                  notes=notes, warnings=warnings, skipped=skipped, remarks=remarks, measured=measured,
+                  missing={k: sum(k not in m for m in measured) for k in LIMITS})
 
 
 def _clean_id(text):

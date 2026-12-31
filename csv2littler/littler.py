@@ -25,7 +25,7 @@ HEADER_LEN, DATA_LEN, TAIL_LEN = 600, 200, 21
 
 @dataclass
 class Report:
-    """One surface report in little_R units (Pa, K, m/s, degrees, m, %)."""
+    """One surface report in little_R units (Pa, K, m/s, degrees, m, %), rain in mm."""
     station_id: str
     name: str
     lat: float
@@ -69,7 +69,7 @@ def wind_components(speed, direction):
 def format_report(r: Report) -> str:
     u, v = wind_components(r.wind_speed, r.wind_dir)
     ground = [None] * 13
-    ground[0], ground[4], ground[5] = r.slp, r.psfc, r.precip
+    ground[0], ground[4], ground[5] = r.slp, r.psfc, None if r.precip is None else r.precip / 10  # mm to cm
     level = [r.psfc, r.elevation, r.temperature, r.dewpoint,
              r.wind_speed, r.wind_dir, u, v, r.rh, None]
     n_valid = sum(x is not None for x in level + [r.slp, r.precip])

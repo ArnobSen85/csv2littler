@@ -1,4 +1,4 @@
-,Station ID,Station Name,Lat,Lon,Altitude,Time of Obs,Temperature,Dew Point Temperature,Wind Speed,Wind Direction,Station Level Pressure,Sea Level Pressure,Precipitation
+,Station ID,Station Name,Lat,Lon,Altitude,Time of Obs (UTC),Temperature,Dew Point Temperature,Wind Speed (kt),Wind Direction,Station Level Pressure,Sea Level Pressure,Precipitation
 16,41850,"Tetulia, Panchagor",26.344167,88.606944,55,19/8/2024 0:00,27.2,26,0,0,993.7,1003.5,
 42,41851,"Dimla, Nilphamari",26.085556,88.5575,58,19/8/2024 0:00,27.4,26,0,0,997.1,1003.3,
 67,41856,"Rajarhat, Kurigram",25.798056,89.545,23,19/8/2024 0:00,26.5,26,0,0,999.7,1003.2,1

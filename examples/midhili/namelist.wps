@@ -1,0 +1,36 @@
+&share
+ wrf_core = 'ARW',
+ max_dom = 1,
+ start_date = '2023-11-17_00:00:00',
+ end_date   = '2023-11-18_00:00:00',
+ interval_seconds = 21600,
+ io_form_geogrid = 2,
+/
+
+&geogrid
+ parent_id         = 1,
+ parent_grid_ratio = 1,
+ i_parent_start    = 1,
+ j_parent_start    = 1,
+ e_we              = 110,
+ e_sn              = 110,
+ geog_data_res     = 'default',
+ dx = 15000,
+ dy = 15000,
+ map_proj  = 'mercator',
+ ref_lat   = 21.5,
+ ref_lon   = 90.0,
+ truelat1  = 20.0,
+ stand_lon = 90.0,
+ geog_data_path = '/path/to/WPS_GEOG',
+/
+
+&ungrib
+ out_format = 'WPS',
+ prefix = 'FILE',
+/
+
+&metgrid
+ fg_name = 'FILE',
+ io_form_metgrid = 2,
+/

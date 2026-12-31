@@ -1,11 +1,11 @@
 import os, re, shutil, subprocess
 from pathlib import Path
 import pytest
-from csv2littler import ConversionError, Options, check_littler, convert_csv
+from csv2littler import (ConversionError, Options, check_littler, convert_csv,
+                         read_standard, template, write_standard)
 
 HERE = Path(__file__).parent.parent / "examples"
 DEMO = (HERE / "demo_observations.csv").read_bytes()
-KT = Options(wind_unit="kt")
 HEAD = "Station ID,Lat,Lon,Altitude,Time,Temperature,Wind Speed (m/s),Wind Direction\n"
 
 
@@ -14,7 +14,7 @@ def one(row, head=HEAD, **kw):
 
 
 def test_demo_sample():
-    r = convert_csv(DEMO, KT)
+    r = convert_csv(DEMO)
     assert len(r.reports) == 12 and not r.skipped and check_littler(r.text) == []
     assert "\r" not in r.text and "-0.00000" not in r.text
     line = r.text.splitlines()[0]
@@ -23,20 +23,20 @@ def test_demo_sample():
 
 
 def test_real_bmd_sample():
-    r = convert_csv((HERE / "bmd_2024081900.csv").read_bytes(), KT)
+    r = convert_csv((HERE / "bmd_2024081900.csv").read_bytes())
     assert len(r.reports) == 43 and not r.skipped and check_littler(r.text) == []
     assert [w[:6] for w in r.warnings] == ["41980:"]
 
 
 def test_wind_unit_is_never_guessed():
-    with pytest.raises(ConversionError, match="wind speed unit"):
-        convert_csv(DEMO)
+    with pytest.raises(ConversionError, match=r"Wind Speed \(kt\)"):
+        convert_csv(DEMO.replace(b"Wind Speed (kt)", b"Wind Speed"))
 
 
 def test_wind_values():
     r = one("1,23,90,5,2024-08-19 00:00,27,10,90").reports[0]
     assert r.wind_speed == 10
-    kt = convert_csv(DEMO, KT).reports[1]
+    kt = convert_csv(DEMO).reports[1]
     assert kt.wind_speed == pytest.approx(4 * 0.514444, abs=1e-5)
 
 
@@ -61,6 +61,69 @@ def test_ambiguous_date_is_refused():
 def test_local_time():
     r = one("1,23,90,5,2024-08-19 06:00,27,1,90", utc_offset=6)
     assert r.reports[0].time.hour == 0
+
+
+def test_time_zone_in_the_header():
+    head = HEAD.replace("Time", "Time (UTC+6)")
+    assert one("1,23,90,5,2024-08-19 06:00,27,1,90", head).reports[0].time.hour == 0
+    head = HEAD.replace("Time", "Time (UTC-3:30)")
+    assert one("1,23,90,5,2024-08-19 06:00,27,1,90", head).reports[0].time.strftime("%H%M") == "0930"
+    with pytest.raises(ConversionError, match="--utc-offset"):
+        one("1,23,90,5,2024-08-19 06:00,27,1,90", head, utc_offset=6)
+
+
+def test_copies_and_conflicts():
+    a = "1,23,90,5,2024-08-19 00:00,27,1,90"
+    r = one(f"{a}\n{a}\n1,23,90,5,2024-08-19 00:00,28,1,90\n1,24,90,5,2024-08-19 03:00,28,1,90")
+    assert len(r.reports) == 3 and "exact copy of line 2" in r.skipped[0][1]
+    assert any("different report" in m for m in r.remarks[1]) and any("position" in m for m in r.remarks[2])
+
+
+def test_missing_id_and_unused_columns_are_reported():
+    r = convert_csv("Name,lat,lon,date,temp,Visibility\nDhaka,23,90,2024-08-19 00:00,27,5\n")
+    assert r.reports[0].station_id == "Dhaka" and "No station id" in r.warnings[0]
+    assert "Columns not used: Visibility." in r.notes
+
+
+def test_swapped_position_is_named():
+    r = one("1,91.5,24,5,2024-08-19 00:00,27,1,90\n2,24,91.5,5,2024-08-19 00:00,27,1,90")
+    assert "swapped" in r.skipped[0][1]
+
+
+def test_checked_csv_round_trip():
+    for name in ("demo_observations.csv", "bmd_2024081900.csv", "midhili/observations.csv"):
+        first = convert_csv((HERE / name).read_bytes())
+        text = write_standard(first)
+        second = read_standard(text.encode())
+        assert write_standard(second) == text and len(second.reports) == len(first.reports)
+        for a, b in zip(first.reports, second.reports):
+            for k in ("lat", "lon", "elevation", "temperature", "dewpoint", "rh", "psfc", "slp", "wind_speed", "wind_dir", "precip"):
+                assert getattr(b, k) == (None if getattr(a, k) is None else pytest.approx(getattr(a, k), abs=.001)), (a.station_id, k)
+
+
+def test_raw_csv_is_refused_by_convert():
+    with pytest.raises(ConversionError, match="csv2littler check"):
+        read_standard(DEMO)
+
+
+def test_outside_stations_are_left_out():
+    text = write_standard(convert_csv(DEMO)).replace(",remarks\n", ",domain,remarks\n")
+    rows = text.splitlines()
+    rows = [rows[0]] + [r[:-1] + (",outside," if i == 0 else ",d01,") if r.endswith(",") else r.rpartition(",")[0] + ",d01,x"
+                        for i, r in enumerate(rows[1:])]
+    r = read_standard("\n".join(rows))
+    assert len(r.reports) == 11 and "outside every domain" in r.skipped[0][1]
+
+
+def test_template_converts():
+    r = read_standard(template())
+    assert len(r.reports) == 2 and check_littler(r.text) == [] and not r.warnings
+
+
+def test_rain_is_written_in_cm():
+    r = convert_csv(DEMO)
+    header = r.text.splitlines()[4]
+    assert r.reports[1].precip == 2 and float(header[440:453]) == pytest.approx(0.2)
 
 
 def test_separate_date_and_time_columns():
@@ -99,7 +162,7 @@ def test_names_with_accents_keep_widths():
 
 
 def test_checker_finds_left_justified_date():
-    bad = convert_csv(DEMO, KT).text.replace("      20240819000000", "20240819000000      ")
+    bad = convert_csv(DEMO).text.replace("      20240819000000", "20240819000000      ")
     assert "drop the report" in check_littler(bad)[0]
 
 
@@ -117,7 +180,7 @@ def test_real_obsproc(tmp_path):
 
     shutil.copy(HERE / "namelist.obsproc", tmp_path)
     shutil.copy(Path(OBSPROC).parent.parent / "obserr.txt", tmp_path)
-    good = convert_csv(DEMO, KT)
+    good = convert_csv(DEMO)
     out = run(good.text)
     assert "SYNOP =     12" in out
     # every value that OBSPROC writes back must equal what was converted

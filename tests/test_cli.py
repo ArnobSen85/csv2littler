@@ -1,51 +1,49 @@
-import os, pty, subprocess, sys
 from pathlib import Path
 import pytest
 from csv2littler.cli import main
 from csv2littler.domains import NamelistError, read_wps
 from csv2littler.littler import check_littler
-from csv2littler import Options, convert_csv
+from csv2littler import convert_csv
 
 HERE = Path(__file__).parent.parent / "examples"
 DEMO = str(HERE / "demo_observations.csv")
 WPS = (HERE / "namelist.wps").read_text()
 
 
-def test_convert_and_check(tmp_path, capsys):
-    out = tmp_path / "obs.little_r"
-    assert main([DEMO, "-o", str(out), "--wind-unit", "kt", "--domains", str(HERE / "namelist.wps")]) == 0
-    said = capsys.readouterr().err
-    assert "Wrote 12 reports" in said and "d01: 12 of 12" in said and "d02: " in said
-    assert main(["--check", str(out)]) == 0
+def test_check_then_convert(tmp_path, capsys):
+    raw = tmp_path / "obs.csv"
+    raw.write_bytes(Path(DEMO).read_bytes())
+    assert main(["check", str(raw), "--domains", str(HERE / "namelist.wps")]) == 0
+    report = (tmp_path / "obs_report.txt").read_text()
+    assert "Rows ready:           12" in report and "d01: 12 of 12" in report
+    checked = (tmp_path / "obs_checked.csv").read_text()
+    assert ",d01," in checked and ",d02," in checked and "CHECK: pressure" in checked
+    assert main(["convert", str(tmp_path / "obs_checked.csv")]) == 0
+    assert "Wrote 12 reports" in capsys.readouterr().err
+    assert main(["verify", str(tmp_path / "obs.little_r")]) == 0
 
 
-def test_no_terminal_means_an_error_not_a_guess(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr("sys.stdin", open(os.devnull))
+def test_convert_refuses_an_unchecked_file(tmp_path, capsys):
     out = tmp_path / "x"
-    assert main([DEMO, "-o", str(out)]) == 1
-    assert "--wind-unit" in capsys.readouterr().err and not out.exists()
-
-
-def test_question_in_a_terminal(tmp_path):
-    ours, theirs = pty.openpty()
-    out = tmp_path / "x"
-    p = subprocess.Popen([sys.executable, "-m", "csv2littler", DEMO, "-o", str(out)], stdin=theirs,
-                         stderr=subprocess.PIPE, cwd=HERE.parent)
-    os.write(ours, b"nonsense\n2\n")
-    err = p.communicate(timeout=20)[1].decode()
-    assert p.returncode == 0 and "Which unit is the wind speed in?" in err
-    assert out.read_text() == convert_csv(Path(DEMO).read_bytes(), Options(wind_unit="kt")).text
+    assert main(["convert", DEMO, "-o", str(out)]) == 1
+    assert "csv2littler check" in capsys.readouterr().err and not out.exists()
 
 
 def test_input_is_never_overwritten(tmp_path, capsys):
     f = tmp_path / "a.csv"
     f.write_bytes(Path(DEMO).read_bytes())
-    assert main([str(f), "-o", str(f), "--wind-unit", "kt"]) == 1
+    assert main(["check", str(f), "-o", str(f)]) == 1
     assert f.read_bytes() == Path(DEMO).read_bytes()
 
 
+def test_template_is_not_overwritten(tmp_path, capsys):
+    f = str(tmp_path / "t.csv")
+    assert main(["template", "-o", f]) == 0 and main(["template", "-o", f]) == 1
+    assert main(["convert", f]) == 0
+
+
 def test_missing_file(capsys):
-    assert main(["nope.csv"]) == 1
+    assert main(["check", "nope.csv"]) == 1
     assert "No such file" in capsys.readouterr().err
 
 
@@ -76,7 +74,7 @@ def test_nest():
 
 
 def test_checker_finds_unit_mistakes():
-    good = convert_csv(Path(DEMO).read_bytes(), Options(wind_unit="kt")).text
+    good = convert_csv(Path(DEMO).read_bytes()).text
     celsius = good.replace("    300.35000      0", "     27.20000      0", 1)
     assert any("temperature 27.2 is not possible in K" in p for p in check_littler(celsius))
     hpa = good.replace(" 100350.00000", "   1003.50000", 1)
