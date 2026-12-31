@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use csv2littler in your work, please cite it as below."
+title: "csv2littler: convert surface-observation CSV files to little_R for WRF Data Assimilation"
+type: software
+authors:
+  - family-names: Sen
+    given-names: Arnob Kumar
+    affiliation: University of Dhaka
+    orcid: "https://orcid.org/0009-0001-2333-0104"
+version: 0.2.0
+doi: 10.5281/zenodo.25834186
+date-released: 2026-12-31
+license: MIT
+repository-code: "https://github.com/ArnobSen85/csv2littler"
+url: "https://github.com/ArnobSen85/csv2littler"
+abstract: >-
+  csv2littler is a Python command-line tool that checks surface-observation CSV
+  files, corrects what it safely can, reports the rest, and converts them to
+  little_R, the format read by the WRF Data Assimilation observation
+  preprocessor (OBSPROC).
+keywords:
+  - WRF
+  - WRFDA
+  - little_R
+  - OBSPROC
+  - data assimilation
+  - meteorology

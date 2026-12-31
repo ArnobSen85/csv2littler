@@ -1,5 +1,10 @@
 # csv2littler
 
+[![tests](https://github.com/ArnobSen85/csv2littler/actions/workflows/tests.yml/badge.svg)](https://github.com/ArnobSen85/csv2littler/actions/workflows/tests.yml)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25834186.svg)](https://doi.org/10.5281/zenodo.25834186)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 Converts a surface-observation CSV to little_R, the format that WRFDA's
 observation preprocessor (OBSPROC) reads.
 
@@ -193,6 +198,11 @@ station pressure.
     python -m pytest
 
 Set `OBSPROC_EXE` to a compiled `obsproc.exe` to also test against the real program.
+
+## Citing csv2littler
+
+If csv2littler helps your research, please cite it. Use the **Cite this repository** button on GitHub,
+or the DOI [10.5281/zenodo.25834186](https://doi.org/10.5281/zenodo.25834186), which always points to the latest version.
 
 ## Help and licence
 
